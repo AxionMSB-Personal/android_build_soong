@@ -124,7 +124,7 @@ func (p PackageContext) RuleFunc(name string,
 		if len(ctx.errors) > 0 {
 			return params, ctx.errors[0]
 		}
-		if ctx.Config().UseRemoteBuild() && params.Pool == nil {
+		if ctx.Config().REWrapperRemoteBuild() && params.Pool == nil {
 			// When USE_REWRAPPER=true is set and the rule is not supported by
 			// RBE, restrict jobs to the local parallelism value
 			params.Pool = localPool
@@ -295,9 +295,11 @@ func (p PackageContext) RemoteStaticRules(name string, ruleParams blueprint.Rule
 // rule is a locally executable rule and the second rule is a remotely executable rule. This
 // function supports multiple remote execution wrappers placed in the template when commands are
 // chained together with &&. commonArgs are args used for both the local and remotely executable
-// rules. reArgs are args used only for remote execution.
+// rules. reArgs are args used only for remote execution. A Pool set in ruleParams only applies to
+// the locally executable rule.
 func (p PackageContext) MultiCommandRemoteStaticRules(name string, ruleParams blueprint.RuleParams, reParams map[string]*remoteexec.REParams, commonArgs []string, reArgs []string) (blueprint.Rule, blueprint.Rule) {
 	ruleParamsRE := ruleParams
+	ruleParamsRE.Pool = nil
 	for k, v := range reParams {
 		ruleParams.Command = strings.ReplaceAll(ruleParams.Command, k, "")
 		ruleParamsRE.Command = strings.ReplaceAll(ruleParamsRE.Command, k, v.Template())
@@ -312,5 +314,38 @@ func (p PackageContext) MultiCommandRemoteStaticRules(name string, ruleParams bl
 func (p PackageContext) StaticVariableWithEnvOverride(name, envVar, defaultVal string) blueprint.Variable {
 	return p.VariableFunc(name, func(ctx PackageVarContext) string {
 		return ctx.Config().GetenvWithDefault(envVar, defaultVal)
+	})
+}
+
+func (p PackageContext) HostToolFunc(f func(PathContext) blueprint.HostToolParams) blueprint.HostTool {
+	return p.PackageContext.HostToolFunc(func(config interface{}) (blueprint.HostToolParams, error) {
+		ctx := &configErrorWrapper{p, config.(Config), nil}
+		params := f(ctx)
+		if len(ctx.errors) > 0 {
+			return params, ctx.errors[0]
+		}
+		return params, nil
+	})
+}
+
+func (p PackageContext) HostTool(name string) blueprint.HostTool {
+	return p.HostToolFunc(func(ctx PathContext) blueprint.HostToolParams {
+		return blueprint.HostToolParams{
+			Value: ctx.Config().HostToolPath(ctx, name).String(),
+			Deps:  []string{PathForPhony(ctx, "hostTool-"+name+"-deps").String()},
+		}
+	})
+}
+
+func (p PackageContext) PathInterposerTool(name string) blueprint.HostTool {
+	return p.HostToolFunc(func(ctx PathContext) blueprint.HostToolParams {
+		return blueprint.HostToolParams{
+			Value: PathForArbitraryOutput(ctx, ".path", name).String(),
+			Deps: []string{
+				PathForArbitraryOutput(ctx, ".path", name).String(),
+				PathForArbitraryOutput(ctx, ".path_interposer").String(),
+				PathForArbitraryOutput(ctx, ".path_interposer_origpath").String(),
+			},
+		}
 	})
 }

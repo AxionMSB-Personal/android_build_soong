@@ -20,7 +20,6 @@ import (
 	"strings"
 
 	"android/soong/android"
-	"android/soong/genrule"
 
 	"github.com/google/blueprint/proptools"
 )
@@ -47,18 +46,29 @@ type javaSystemFeaturesSrcs struct {
 		// method names, but don't want the fully generated API class (e.g., for linting).
 		Metadata_only *bool
 	}
-	outputFiles android.WritablePaths
+
+	// Explicitly generated Java sources.
+	outputSrcs android.Paths
+
+	// Implicitly generated Proguard flags corresponding to any optimized read-only system features.
+	outputProguardFlags android.Paths
 }
 
-var _ genrule.SourceFileGenerator = (*javaSystemFeaturesSrcs)(nil)
+var _ android.SourceFileGenerator = (*javaSystemFeaturesSrcs)(nil)
 var _ android.SourceFileProducer = (*javaSystemFeaturesSrcs)(nil)
+
+func (m *javaSystemFeaturesSrcs) DepsMutator(ctx android.BottomUpMutatorContext) {
+	ctx.AddHostToolDependencies("cp_if_changed")
+}
 
 func (m *javaSystemFeaturesSrcs) GenerateAndroidBuildActions(ctx android.ModuleContext) {
 	// Create a file name appropriate for the given fully qualified (w/ package) class name.
 	classNameParts := strings.Split(m.properties.Full_class_name, ".")
-	outputDir := android.PathForModuleGen(ctx)
-	outputFileName := classNameParts[len(classNameParts)-1] + ".java"
-	outputFile := android.PathForModuleGen(ctx, outputFileName).OutputPath
+	outputSrcFileName := classNameParts[len(classNameParts)-1] + ".java"
+	outputSrcFile := android.PathForModuleGen(ctx, outputSrcFileName)
+	outputProguardFlagsFile := android.PathForModuleGen(ctx, "proguard.options")
+	stagingSrcFile := outputSrcFile.ReplaceExtension(ctx, "java.tmp")
+	stagingProguardFlagsFile := outputProguardFlagsFile.ReplaceExtension(ctx, "options.tmp")
 
 	// Collect all RELEASE_SYSTEM_FEATURE_$K:$V build flags into a list of "$K:$V" pairs.
 	var features []string
@@ -71,9 +81,9 @@ func (m *javaSystemFeaturesSrcs) GenerateAndroidBuildActions(ctx android.ModuleC
 	// Ensure sorted outputs for consistency of flag ordering in ninja outputs.
 	sort.Strings(features)
 
-	rule := android.NewRuleBuilder(pctx, ctx)
-	rule.Command().Text("rm -rf").Text(outputDir.String())
-	rule.Command().Text("mkdir -p").Text(outputDir.String())
+	rule := android.NewRuleBuilder(pctx, ctx).SandboxDisabled()
+	rule.Command().Text("rm -f").Text(stagingSrcFile.String())
+	rule.Command().Text("rm -f").Text(stagingProguardFlagsFile.String())
 	ruleCmd := rule.Command().
 		BuiltTool("systemfeatures-gen-tool").
 		Flag(m.properties.Full_class_name).
@@ -87,22 +97,29 @@ func (m *javaSystemFeaturesSrcs) GenerateAndroidBuildActions(ctx android.ModuleC
 		}
 	}
 
-	ruleCmd.FlagWithOutput(" > ", outputFile)
-	rule.Build(ctx.ModuleName(), "Generating systemfeatures srcs filegroup")
+	ruleCmd.FlagWithOutput("--output=", stagingSrcFile)
+	ruleCmd.FlagWithOutput("--output-proguard-rules=", stagingProguardFlagsFile)
+	rule.Command().BuiltTool("cp_if_changed").Input(stagingSrcFile).Output(outputSrcFile)
+	rule.Command().BuiltTool("cp_if_changed").Input(stagingProguardFlagsFile).Output(outputProguardFlagsFile)
+	rule.Restat().Build(ctx.ModuleName(), "Generating systemfeatures srcs filegroup")
 
-	m.outputFiles = append(m.outputFiles, outputFile)
+	m.outputSrcs = android.Paths{outputSrcFile}
+	m.outputProguardFlags = android.Paths{outputProguardFlagsFile}
+
+	ctx.SetOutputFiles(m.outputSrcs, "")
+	ctx.SetOutputFiles(m.outputProguardFlags, ".proguardFlagsFiles")
 }
 
 func (m *javaSystemFeaturesSrcs) Srcs() android.Paths {
-	return m.outputFiles.Paths()
+	return m.outputSrcs
 }
 
 func (m *javaSystemFeaturesSrcs) GeneratedSourceFiles() android.Paths {
-	return m.outputFiles.Paths()
+	return m.outputSrcs
 }
 
 func (m *javaSystemFeaturesSrcs) GeneratedDeps() android.Paths {
-	return m.outputFiles.Paths()
+	return m.outputSrcs
 }
 
 func (m *javaSystemFeaturesSrcs) GeneratedHeaderDirs() android.Paths {
