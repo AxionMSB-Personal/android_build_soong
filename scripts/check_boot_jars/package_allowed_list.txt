@@ -229,6 +229,10 @@ vendor\.mediatek\..*
 com\.nothing
 com\.nothing\..*
 
+# NV adds
+com\.nvidia
+com\.nvidia\..*
+
 # OPLUS adds
 com\.oplus\..*
 net\.oneplus\..*
